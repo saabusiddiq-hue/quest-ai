@@ -3,7 +3,7 @@
 <link rel="manifest" href="manifest.json"><link rel="icon" href="icon-192.png">
 <style>
 body{margin:0;background:#07131a;color:#d8f6ff;font:18px system-ui,sans-serif;text-align:center;padding:16px}
-button{font:inherit;padding:14px 26px;margin:6px;border:2px solid #4fe3ff;border-radius:8px;background:#0d2a36;color:#d8f6ff}
+button{font:inherit;padding:12px 22px;margin:5px;border:2px solid #4fe3ff;border-radius:8px;background:#0d2a36;color:#d8f6ff}
 button:disabled{opacity:.4}
 input,select{font:inherit;padding:8px;max-width:90%;background:#0d2a36;color:#d8f6ff;border:1px solid #1d5566;border-radius:6px}
 canvas{max-width:100%;border:1px solid #1d5566}
@@ -13,9 +13,10 @@ small{color:#7fb8c8}
 <h1>QuestSense</h1>
 <p id="msg">Press Start camera.</p>
 <button id="cam">Start camera</button><button id="deep" disabled>Deep scan (AI)</button><button id="xr" disabled>Enter headset view</button>
-<p><label><input type="checkbox" id="o_speak" checked> Speak</label> <label><input type="checkbox" id="o_face" checked> Faces</label> <label><input type="checkbox" id="o_bump" checked> Bump</label> <label><input type="checkbox" id="o_point" checked> Point</label> <label><input type="checkbox" id="o_hand" checked> Hand</label> <label><input type="checkbox" id="o_room" checked> Room</label> <label><input type="checkbox" id="o_auto"> Auto AI scan</label></p>
-<p><input id="key" type="password" placeholder="Gemini API key"> <input id="model" value="gemini-3.5-flash-lite" size="22" title="Gemini model"> <select id="mdl"><option value="mobilenet_v2">Accurate</option><option value="lite_mobilenet_v2">Fast</option></select><br>
-<small>Point or tap, or press Deep scan: the picture goes to Google. No work drawings or people.</small></p>
+<p><label><input type="checkbox" id="o_speak" checked> Speak</label> <label><input type="checkbox" id="o_face" checked> Faces</label> <label><input type="checkbox" id="o_bump" checked> Bump</label> <label><input type="checkbox" id="o_point" checked> Point</label> <label><input type="checkbox" id="o_hand" checked> Hand</label> <label><input type="checkbox" id="o_room" checked> Room</label> <label><input type="checkbox" id="o_name" checked> Auto-name ?</label> <label><input type="checkbox" id="o_auto"> Auto AI scan</label></p>
+<p><input id="key" type="password" placeholder="Gemini API key"> <input id="model" value="gemini-2.5-flash-lite" size="22"> <select id="mdl"><option value="mobilenet_v2">Accurate</option><option value="lite_mobilenet_v2">Fast</option></select><br>
+<input id="spname" placeholder="Name for next saved space" size="24"> <button id="clr">Clear saved spaces</button><br>
+<small>Pinch or point at an item to zoom (scope). Touch the ring buttons with a fingertip or the controller. AI pictures go to Google: no work drawings or people.</small></p>
 <p><canvas id="view" width="640" height="480"></canvas></p>
 <pre id="diag">Diagnostics appear here.</pre>
 <video id="v" playsinline muted style="position:absolute;width:1px;height:1px;opacity:0"></video>
@@ -24,351 +25,228 @@ small{color:#7fb8c8}
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/blazeface@0.1.0/dist/blazeface.min.js"></script>
 <script type="module">
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
-const $=id=>document.getElementById(id), v=$('v'), flat=$('view'), msg=$('msg'), dg=$('diag');
-const SURE=0.6, MAYBE=0.35;           // below SURE shows "?"
-const on=k=>$('o_'+k).checked;
-const IS_QUEST=/OculusBrowser|Quest/i.test(navigator.userAgent);
-
-// <pure>
+const $=id=>document.getElementById(id),v=$('v'),flat=$('view'),msg=$('msg'),dg=$('diag');
+const SURE=.6,MAYBE=.35,on=k=>$('o_'+k).checked,IS_QUEST=/OculusBrowser|Quest/i.test(navigator.userAgent);
 let tid=0;
 const iou=(a,b)=>{const x1=Math.max(a[0],b[0]),y1=Math.max(a[1],b[1]),x2=Math.min(a[0]+a[2],b[0]+b[2]),y2=Math.min(a[1]+a[3],b[1]+b[3]);
-  const i=Math.max(0,x2-x1)*Math.max(0,y2-y1); return i/((a[2]*a[3]+b[2]*b[3]-i)||1);};
-// keeps each item steady between frames: matches by class + overlap, smooths the box
-function track(prev,dets,now){
-  const out=[],used=new Set();
-  for(const d of dets){
-    let best=-1,bs=.3; prev.forEach((p,i)=>{if(used.has(i)||p.class!==d.class)return; const s=iou(p.bbox,d.bbox); if(s>bs){bs=s;best=i;}});
-    if(best>=0){used.add(best); const p=prev[best]; out.push({...d,bbox:d.bbox.map((q,k)=>p.bbox[k]*.5+q*.5),seen:now,born:p.born,id:p.id,dist:p.dist});}
-    else out.push({...d,seen:now,born:now,id:++tid});
-  }
-  prev.forEach((p,i)=>{if(!used.has(i)&&now-p.seen<500)out.push(p);});
-  return out;
-}
-const BACK=/back|environment|rear/i, AVATAR=/front|avatar|virtual|user/i;
+  const i=Math.max(0,x2-x1)*Math.max(0,y2-y1);return i/((a[2]*a[3]+b[2]*b[3]-i)||1);};
+function track(prev,dets,now){const out=[],used=new Set();
+  for(const d of dets){let best=-1,bs=.3;prev.forEach((p,i)=>{if(used.has(i)||p.class!==d.class)return;const s=iou(p.bbox,d.bbox);if(s>bs){bs=s;best=i;}});
+    if(best>=0){used.add(best);const p=prev[best];out.push({...d,bbox:d.bbox.map((q,k)=>p.bbox[k]*.5+q*.5),seen:now,born:p.born,id:p.id,dist:p.dist});}
+    else out.push({...d,seen:now,born:now,id:++tid});}
+  prev.forEach((p,i)=>{if(!used.has(i)&&now-p.seen<500)out.push(p);});return out;}
+const BACK=/back|environment|rear/i,AVATAR=/front|avatar|virtual|user/i;
 const pickBack=devs=>devs.find(d=>BACK.test(d.label)&&!AVATAR.test(d.label))||devs.find(d=>/camera ?2? ?(1|2|50|51)\b/i.test(d.label)&&!AVATAR.test(d.label))||null;
-// Gemini box_2d = [ymin,xmin,ymax,xmax] on a 0..1000 scale
-function parseDeep(text,vw,vh){
-  let a; try{a=JSON.parse(String(text).replace(/```json|```/g,'').trim());}catch(e){return [];}
-  if(a&&!Array.isArray(a)) a=a.objects||[]; if(!Array.isArray(a)) return [];
-  return a.filter(o=>o&&o.label&&Array.isArray(o.box_2d)&&o.box_2d.length===4).slice(0,20).map(o=>{
-    const [y0,x0,y1,x1]=o.box_2d.map(Number);
-    return {class:String(o.label).slice(0,40),score:1,deep:true,
-      bbox:[Math.min(x0,x1)/1000*vw,Math.min(y0,y1)/1000*vh,Math.abs(x1-x0)/1000*vw,Math.abs(y1-y0)/1000*vh]};
-  }).filter(o=>o.bbox.every(Number.isFinite)&&o.bbox[2]>2&&o.bbox[3]>2);
-}
-// </pure>
+function parseDeep(text,vw,vh){let a;try{a=JSON.parse(String(text).replace(/```json|```/g,'').trim());}catch(e){return [];}
+  if(a&&!Array.isArray(a))a=a.objects||[];if(!Array.isArray(a))return [];
+  return a.filter(o=>o&&o.label&&Array.isArray(o.box_2d)&&o.box_2d.length===4).slice(0,20).map(o=>{const[y0,x0,y1,x1]=o.box_2d.map(Number);
+    return{class:String(o.label).slice(0,40),score:1,deep:true,bbox:[Math.min(x0,x1)/1000*vw,Math.min(y0,y1)/1000*vh,Math.abs(x1-x0)/1000*vw,Math.abs(y1-y0)/1000*vh]};
+  }).filter(o=>o.bbox.every(Number.isFinite)&&o.bbox[2]>2&&o.bbox[3]>2);}
 
-let model, faceModel, tracked=[], faces=[], deepItems=[], deepT=0, seenNames=[], seenT=0;
-let picked=null, held=null, near=null, aim=null, ai='', busy=false;
-let camLabel='', camFps=0, camFrames=0, detMs=0, depthMode='not tested', roomInfo='not tested', roomCounts={}, rangeM=null;
-const BOX_LIFE=6000, LIST_LIFE=120000;
-const items=()=>{const now=Date.now(), deep=now-deepT<BOX_LIFE?deepItems:[];
-  return [...deep,...tracked.filter(o=>!deep.some(d=>iou(d.bbox,o.bbox)>.4))];};
-const nameOf=o=>o.deep||o.score>=SURE?o.class:'?';
-
-let last='', lastT=0;
-function say(t){
-  const now=Date.now(); if(!on('speak')||(t===last&&now-lastT<4000)||now-lastT<1500)return;
-  last=t; lastT=now;
-  if(window.speechSynthesis) speechSynthesis.speak(new SpeechSynthesisUtterance(t==='?'?'unknown item':t));
-}
-// smallest box holding a video pixel
-const at=(x,y)=>items().filter(o=>{const[a,b,w,h]=o.bbox;return x>=a&&x<=a+w&&y>=b&&y<=b+h})
-  .sort((p,q)=>p.bbox[2]*p.bbox[3]-q.bbox[2]*q.bbox[3])[0]||null;
-try{$('key').value=localStorage.getItem('gkey')||''; $('model').value=localStorage.getItem('gmodel')||$('model').value;}catch(e){}
+let model,faceModel,tracked=[],faces=[],deepItems=[],deepT=0,picked=null,held=null,near=null,aim=null,ai='',busy=false,naming=false,nameWait=0;
+let scope=null,work=false,hover=null,camLabel='',camFps=0,camFrames=0,detMs=0,depthMode='not tested',roomInfo='not tested',roomCounts={},rangeM=null;
+let me=null,org=null,resetOrg=true,draft=[],active=0,inName='',trail=[],spaces=[];
+const names=new Map(),tried=new Set(),BOX_LIFE=6000;
+try{spaces=JSON.parse(localStorage.getItem('qsspaces')||'[]');}catch(e){}
+const saveSp=()=>{try{localStorage.setItem('qsspaces',JSON.stringify(spaces));}catch(e){}};
+const ZN=[.1,.18,.65,.78];
+const inZone=o=>{const[a,b,w,h]=o.bbox,x=(a+w/2)/v.videoWidth,y=(b+h/2)/v.videoHeight;return x>ZN[0]&&x<ZN[0]+ZN[2]&&y>ZN[1]&&y<ZN[1]+ZN[3];};
+const items=()=>{const deep=Date.now()-deepT<BOX_LIFE?deepItems:[];
+  const all=[...deep,...tracked.filter(o=>!deep.some(d=>iou(d.bbox,o.bbox)>.4))];return work?all.filter(inZone):all;};
+const nameOf=o=>names.get(o.id)||(o.deep||o.score>=SURE?o.class:'?');
+let last='',lastT=0;
+function say(t){const now=Date.now();if(!on('speak')||(t===last&&now-lastT<4000)||now-lastT<1500)return;last=t;lastT=now;
+  if(window.speechSynthesis)speechSynthesis.speak(new SpeechSynthesisUtterance(t==='?'?'unknown item':t));}
+const at=(x,y)=>items().filter(o=>{const[a,b,w,h]=o.bbox;return x>=a&&x<=a+w&&y>=b&&y<=b+h}).sort((p,q)=>p.bbox[2]*p.bbox[3]-q.bbox[2]*q.bbox[3])[0]||null;
+try{$('key').value=localStorage.getItem('gkey')||'';$('model').value=localStorage.getItem('gmodel')||$('model').value;}catch(e){}
 $('key').onchange=()=>{try{localStorage.setItem('gkey',$('key').value.trim());}catch(e){}};
 $('model').onchange=()=>{try{localStorage.setItem('gmodel',$('model').value.trim());}catch(e){}};
+$('spname').oninput=()=>inName=$('spname').value.trim();
+$('clr').onclick=()=>{spaces=[];draft=[];active=0;saveSp();ai='Spaces cleared';};
 
-// ---------- Gemini (thinking AI)
-async function gemini(parts,cfg){
-  const key=$('key').value.trim(); if(!key) throw new Error('add your key first');
-  const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+($('model').value.trim()||'gemini-3.5-flash-lite')+':generateContent',{
-    method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},
-    body:JSON.stringify({contents:[{parts}],...(cfg?{generationConfig:cfg}:{})})});
-  const j=await r.json();
-  if(!r.ok) throw new Error(r.status===429?'free limit reached':j.error?.message||r.status);
-  return (j.candidates?.[0]?.content?.parts?.map(p=>p.text||'').join('')||'').trim();
-}
-const jpeg=(sx,sy,sw,sh,max)=>{const k=Math.min(1,max/Math.max(sw,sh)),c=document.createElement('canvas');
-  c.width=Math.max(1,sw*k); c.height=Math.max(1,sh*k); c.getContext('2d').drawImage(v,sx,sy,sw,sh,0,0,c.width,c.height);
-  return {inline_data:{mime_type:'image/jpeg',data:c.toDataURL('image/jpeg',.8).split(',')[1]}};};
-// name one item
-async function ask(px,py){
-  if(busy||!v.videoWidth)return;
-  if(!$('key').value.trim()){ai='AI: add your key first';return;}
-  const o=at(px,py), side=v.videoWidth*.35;
-  let [x,y,w,h]=o?o.bbox:[px-side/2,py-side/2,side,side];
-  x=Math.max(0,x); y=Math.max(0,y); w=Math.min(w,v.videoWidth-x); h=Math.min(h,v.videoHeight-y);
-  busy=true; ai='AI: thinking...';
-  try{
-    const t=await gemini([jpeg(x,y,w,h,512),{text:'Name the main object in the centre in at most 5 words. If you are not sure, reply only with ?'}])||'?';
-    ai='AI: '+t.slice(0,60); last=''; lastT=0; say(t);
-  }catch(e){ai='AI error: '+e.message.slice(0,60);}
-  msg.textContent=ai; busy=false;
-}
-// find every item in the whole picture (works for things the local model does not know)
-async function deepScan(){
-  if(busy||!v.videoWidth)return;
-  if(!$('key').value.trim()){ai='AI: add your key first';msg.textContent=ai;return;}
-  busy=true; ai='AI: scanning the scene...'; msg.textContent=ai;
-  try{
-    const t=await gemini([jpeg(0,0,v.videoWidth,v.videoHeight,768),{text:
-      'Detect the distinct physical objects in this picture, up to 15. Do not label people or faces. Skip anything that is only a screen or paper showing text. '+
-      'Return a JSON array. Each item: {"label": at most 3 words, "box_2d": [ymin, xmin, ymax, xmax]} with values from 0 to 1000.'}],{responseMimeType:'application/json'});
-    deepItems=parseDeep(t,v.videoWidth,v.videoHeight); deepT=Date.now();
-    if(deepItems.length){seenNames=[...new Set(deepItems.map(o=>o.class))]; seenT=Date.now();}
-    ai='AI: found '+deepItems.length+' item(s)'; last=''; lastT=0;
-    if(deepItems.length) say('I see '+seenNames.slice(0,5).join(', '));
-  }catch(e){ai='AI error: '+e.message.slice(0,60);}
-  msg.textContent=ai; busy=false;
-}
+async function gemini(parts,cfg){const key=$('key').value.trim();if(!key)throw new Error('add your key first');
+  const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+($('model').value.trim()||'gemini-2.5-flash-lite')+':generateContent',{
+    method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify({contents:[{parts}],...(cfg?{generationConfig:cfg}:{})})});
+  const j=await r.json();if(!r.ok)throw new Error(r.status===429?'free limit reached':j.error?.message||r.status);
+  return(j.candidates?.[0]?.content?.parts?.map(p=>p.text||'').join('')||'').trim();}
+const jpeg=(sx,sy,sw,sh,max)=>{const k=Math.min(1,max/Math.max(sw,sh)),c=document.createElement('canvas');c.width=Math.max(1,sw*k);c.height=Math.max(1,sh*k);
+  c.getContext('2d').drawImage(v,sx,sy,sw,sh,0,0,c.width,c.height);return{inline_data:{mime_type:'image/jpeg',data:c.toDataURL('image/jpeg',.8).split(',')[1]}};};
+const crop=o=>{const[x,y,w,h]=o.bbox,X=Math.max(0,x),Y=Math.max(0,y);return jpeg(X,Y,Math.min(w,v.videoWidth-X),Math.min(h,v.videoHeight-Y),512);};
+const NAMEQ='Name the main object in the centre in at most 5 words. If you are not sure, reply only with ?';
+async function ask(px,py){if(busy||!v.videoWidth)return;if(!$('key').value.trim()){ai='AI: add your key first';return;}
+  const o=at(px,py),s=v.videoWidth*.35;busy=true;ai='AI: thinking...';
+  try{const t=(await gemini([o?crop(o):jpeg(Math.max(0,px-s/2),Math.max(0,py-s/2),s,s,512),{text:NAMEQ}]))||'?';
+    if(o&&t!=='?')names.set(o.id,t.slice(0,40));ai='AI: '+t.slice(0,60);last='';lastT=0;say(t);}catch(e){ai='AI error: '+e.message.slice(0,60);}
+  msg.textContent=ai;busy=false;}
+async function autoName(o){naming=true;try{const t=await gemini([crop(o),{text:NAMEQ}]);if(t&&t!=='?'&&t.length<50)names.set(o.id,t);}catch(e){nameWait=Date.now()+15000;}naming=false;}
+async function deepScan(){if(busy||!v.videoWidth)return;if(!$('key').value.trim()){ai='AI: add your key first';msg.textContent=ai;return;}
+  busy=true;ai='AI: scanning the scene...';msg.textContent=ai;
+  try{const t=await gemini([jpeg(0,0,v.videoWidth,v.videoHeight,768),{text:'Detect the distinct physical objects in this picture, up to 15. Do not label people or faces. Skip anything that is only a screen or paper showing text. Return a JSON array. Each item: {"label": at most 3 words, "box_2d": [ymin, xmin, ymax, xmax]} with values from 0 to 1000.'}],{responseMimeType:'application/json'});
+    deepItems=parseDeep(t,v.videoWidth,v.videoHeight);deepItems.forEach(o=>o.id=++tid);deepT=Date.now();
+    ai='AI: found '+deepItems.length+' item(s)';last='';lastT=0;if(deepItems.length)say('I see '+[...new Set(deepItems.map(o=>o.class))].slice(0,5).join(', '));}
+  catch(e){ai='AI error: '+e.message.slice(0,60);}msg.textContent=ai;busy=false;}
 $('deep').onclick=deepScan;
 setInterval(()=>{if(on('auto')&&!busy&&v.videoWidth&&!document.hidden)deepScan();},12000);
-flat.onclick=e=>{const r=flat.getBoundingClientRect();
-  const px=(e.clientX-r.left)/r.width*v.videoWidth, py=(e.clientY-r.top)/r.height*v.videoHeight;
-  picked=at(px,py); ask(px,py);};
 
-// ---------- camera: pick the passthrough camera, not the avatar camera
-async function openCamera(){
-  const md=navigator.mediaDevices; if(!md||!md.getUserMedia) throw new Error('This browser has no camera access. Use the Quest Browser over https.');
-  const s0=await md.getUserMedia({video:true}); s0.getTracks().forEach(t=>t.stop());   // asks for permission
-  const devs=(await md.enumerateDevices()).filter(d=>d.kind==='videoinput');
-  camLabel=devs.map(d=>d.label||'(no name)').join(' | ');
-  const back=pickBack(devs);
-  if(IS_QUEST&&!back){const e=new Error('NOPASS'); e.devs=camLabel; throw e;}
+// scope (zoom lens), buttons, spaces
+function scopeObj(){if(!scope)return null;const o=items().find(i=>i.id===scope.id);
+  if(o){scope.bbox=o.bbox;scope.t=Date.now();scope.label=nameOf(o);}else if(Date.now()-scope.t>3000)scope=null;return scope;}
+function toggleScope(o){if(!o)return;scope=scope&&scope.id===o.id?null:{id:o.id,bbox:o.bbox,t:Date.now(),label:nameOf(o)};}
+const BN=['ZOOM','SCAN','BACK','WORK','VOICE','MARK','SAVE','SPACE','ORIGIN'];
+const rects=w=>{const k=w/1280;return BN.map((n,i)=>({n,x:w-180*k,y:(120+i*80)*k,w:160*k,h:68*k}));};
+function btnAt(px,py,w){const s=w/v.videoWidth,x=px*s,y=py*s,r=rects(w).find(r=>x>=r.x&&x<=r.x+r.w&&y>=r.y&&y<=r.y+r.h);return r&&r.n;}
+function press(b){
+  if(b==='ZOOM')toggleScope(picked||held||items().slice().sort((p,q)=>q.bbox[2]*q.bbox[3]-p.bbox[2]*p.bbox[3])[0]);
+  else if(b==='SCAN')deepScan();else if(b==='BACK')scope=null;
+  else if(b==='WORK'){work=!work;ai='Work area '+(work?'on':'off');}
+  else if(b==='VOICE')$('o_speak').checked=!$('o_speak').checked;
+  else if(b==='ORIGIN'){resetOrg=true;trail=[];ai='Origin set here';}
+  else if(!me)ai='Map works in headset view';
+  else if(b==='MARK'){draft.push([me.mx,me.my]);ai='Corner '+draft.length+' marked';}
+  else if(b==='SAVE'){if(draft.length<3)ai='Mark 3+ corners first';else{spaces.push({name:inName||'Space '+(spaces.length+1),pts:draft});active=spaces.length-1;ai='Saved '+spaces[active].name;draft=[];inName='';$('spname').value='';saveSp();}}
+  else if(b==='SPACE'&&spaces.length){active=(active+1)%spaces.length;ai='Space: '+spaces[active].name;}
+  last='';lastT=0;}
+function act(px,py,w){const b=btnAt(px,py,w);if(b){press(b);return;}const o=at(px,py);if(o){toggleScope(o);if(nameOf(o)==='?')ask(px,py);}else scope=null;}
+flat.onclick=e=>{const r=flat.getBoundingClientRect(),px=(e.clientX-r.left)/r.width*v.videoWidth,py=(e.clientY-r.top)/r.height*v.videoHeight;picked=at(px,py);act(px,py,flat.width);};
+
+// camera
+async function openCamera(){const md=navigator.mediaDevices;if(!md||!md.getUserMedia)throw new Error('This browser has no camera access. Use the Quest Browser over https.');
+  const s0=await md.getUserMedia({video:true});s0.getTracks().forEach(t=>t.stop());
+  const devs=(await md.enumerateDevices()).filter(d=>d.kind==='videoinput');camLabel=devs.map(d=>d.label||'(no name)').join(' | ');
+  const back=pickBack(devs);if(IS_QUEST&&!back){const e=new Error('NOPASS');e.devs=camLabel;throw e;}
   const size={width:{ideal:1280},height:{ideal:960}};
   const s=await md.getUserMedia({video:back?{deviceId:{exact:back.deviceId},...size}:{facingMode:{ideal:'environment'},...size}});
-  camLabel=(s.getVideoTracks()[0].label||'camera')+'  [from: '+camLabel+']'; return s;
-}
-$('cam').onclick=async()=>{
-  try{
-    $('cam').disabled=true; msg.textContent='Allow the camera...';
-    const s=await openCamera(); v.srcObject=s; await v.play();
-    if(v.requestVideoFrameCallback){const f=()=>{camFrames++; v.requestVideoFrameCallback(f);}; v.requestVideoFrameCallback(f);}
-    setInterval(()=>{camFps=camFrames; camFrames=0;},1000);
-    msg.textContent='Loading the AI model...';
-    await tf.ready();
-    model=await cocoSsd.load({base:$('mdl').value});
-    try{faceModel=await blazeface.load();}catch(e){$('o_face').checked=false;}
-    msg.textContent='Detecting.'; $('deep').disabled=false;
-    detect(); setInterval(drawFlat,100);
-    if(navigator.xr && await navigator.xr.isSessionSupported('immersive-ar')) $('xr').disabled=false;
-  }catch(e){
-    msg.textContent=e.message==='NOPASS'
-      ? 'Only the avatar camera is visible, so the room cannot be seen. In the Quest Browser open Settings > Site permissions (or the lock icon in the address bar), set "Headset cameras" to Allow, then reload this page.'
-      : 'Error: '+e.message;
-    $('cam').disabled=false;
-  }
-};
-setInterval(()=>{ // diagnostics: shows exactly what is working
-  dg.textContent=['Browser: '+(IS_QUEST?'Quest':'other')+'  '+(navigator.userAgent.match(/OculusBrowser\/[\d.]+/)||[''])[0],
-    'Camera: '+(camLabel||'not started'), 'Video: '+(v.videoWidth?v.videoWidth+'x'+v.videoHeight+' @ '+camFps+' fps':'no picture'),
-    'Detector: '+(model?(detMs+' ms per frame'):'not loaded'), 'Items: '+items().length+'   Faces: '+faces.length,
-    'Depth: '+depthMode, 'Room data: '+roomInfo].join('\n');
-},500);
+  camLabel=(s.getVideoTracks()[0].label||'camera')+'  [from: '+camLabel+']';return s;}
+$('cam').onclick=async()=>{try{$('cam').disabled=true;msg.textContent='Allow the camera...';
+    const s=await openCamera();v.srcObject=s;await v.play();
+    if(v.requestVideoFrameCallback){const f=()=>{camFrames++;v.requestVideoFrameCallback(f);};v.requestVideoFrameCallback(f);}
+    setInterval(()=>{camFps=camFrames;camFrames=0;},1000);msg.textContent='Loading the AI model...';await tf.ready();
+    model=await cocoSsd.load({base:$('mdl').value});try{faceModel=await blazeface.load();}catch(e){$('o_face').checked=false;}
+    msg.textContent='Detecting.';$('deep').disabled=false;detect();setInterval(drawFlat,100);
+    if(navigator.xr&&await navigator.xr.isSessionSupported('immersive-ar'))$('xr').disabled=false;
+  }catch(e){msg.textContent=e.message==='NOPASS'?'Only the avatar camera is visible. In the Quest Browser open Settings > Site permissions, set "Headset cameras" to Allow, then reload.':'Error: '+e.message;$('cam').disabled=false;}};
+setInterval(()=>{dg.textContent=['Browser: '+(IS_QUEST?'Quest':'other'),'Camera: '+(camLabel||'not started'),'Video: '+(v.videoWidth?v.videoWidth+'x'+v.videoHeight+' @ '+camFps+' fps':'no picture'),
+  'Detector: '+(model?detMs+' ms per frame':'not loaded'),'Items: '+items().length+'  Faces: '+faces.length+'  Named by AI: '+names.size,'Depth: '+depthMode,'Room: '+roomInfo,'Spaces: '+spaces.length+(me?'  Pos '+me.mx.toFixed(1)+','+me.my.toFixed(1)+' m':'')].join('\n');},500);
 
-// setTimeout keeps running inside the headset view
-async function detect(){
-  const t0=performance.now();
-  try{ const d=await model.detect(v,20,MAYBE); tracked=track(tracked,d,Date.now()); }catch(e){ msg.textContent='Detection error: '+e.message; }
-  try{ faces=on('face')&&faceModel?await faceModel.estimateFaces(v,false):[]; }catch(e){faces=[];}
-  detMs=Math.round(performance.now()-t0); setTimeout(detect,80);
-}
+async function detect(){const t0=performance.now();
+  try{tracked=track(tracked,await model.detect(v,20,MAYBE),Date.now());}catch(e){msg.textContent='Detection error: '+e.message;}
+  for(const o of tracked)if(o.score>=SURE&&!names.has(o.id))names.set(o.id,o.class);       // tags stay once confident
+  if(on('name')&&!naming&&!busy&&$('key').value.trim()&&Date.now()>nameWait){
+    const o=tracked.find(t=>!names.has(t.id)&&!tried.has(t.id)&&t.class!=='person'&&Date.now()-t.born>1200);if(o){tried.add(o.id);autoName(o);}}
+  try{faces=on('face')&&faceModel?await faceModel.estimateFaces(v,false):[];}catch(e){faces=[];}
+  detMs=Math.round(performance.now()-t0);setTimeout(detect,80);}
 
-// ---------- drawing (same code for the flat page and the headset HUD)
-function drawBoxes(c,w,h,t){
-  const sx=w/v.videoWidth, sy=h/v.videoHeight; c.font='bold 24px system-ui'; c.textAlign='left';
-  for(const o of items()){
-    const [bx,by,bw,bh]=o.bbox, X=bx*sx, Y=by*sy, W=bw*sx, H=bh*sy;
-    const col=o.deep?'#ffb347':o.class==='person'?'#8dff9a':o.score>=SURE?'#4fe3ff':'#ffd24f', k=Math.min(W,H)*.25, lock=(o===picked||o===held);
-    c.save(); c.strokeStyle=c.fillStyle=col; c.shadowColor=col; c.shadowBlur=lock?18:8; c.lineWidth=lock?5:3;
-    c.beginPath();
-    for(const [px,py,dx,dy] of [[X,Y,1,1],[X+W,Y,-1,1],[X,Y+H,1,-1],[X+W,Y+H,-1,-1]]){c.moveTo(px+dx*k,py); c.lineTo(px,py); c.lineTo(px,py+dy*k);}
-    const name=nameOf(o).toUpperCase(), sub=(o.deep?'AI':Math.round((o.score||0)*100)+'%')+(o.dist?'   '+o.dist.toFixed(1)+' m':'');
-    const tw=Math.max(150,c.measureText(name).width+24), lx=Math.min(X+W+26,w-tw-8), ly=Math.max(Y-34,40);
-    c.moveTo(X+W,Y); c.lineTo(lx,ly); c.lineTo(lx+tw,ly); c.stroke();
-    c.shadowBlur=0; c.fillStyle='rgba(7,19,26,.6)'; c.fillRect(lx,ly-34,tw,64);
-    c.fillStyle=col; c.fillText(name,lx+8,ly-8); c.font='18px system-ui'; c.fillText(sub,lx+8,ly+22); c.font='bold 24px system-ui';
-    if(lock&&t){c.shadowBlur=14; c.setLineDash([10,8]); c.lineDashOffset=-t/40; c.beginPath(); c.arc(X+W/2,Y+H/2,Math.max(W,H)*.62,0,6.283); c.stroke();}
-    c.restore();
-  }
-  c.save(); c.strokeStyle=c.fillStyle='#8dff9a'; c.lineWidth=3;
-  for(const f of faces){const[a,b]=f.topLeft,[d,e]=f.bottomRight; c.strokeRect(a*sx,b*sy,(d-a)*sx,(e-b)*sy); c.fillText('FACE',a*sx,b*sy-6);}
-  c.restore();
-}
-// corner gauges, heading strip, centre reticle, scan sweep, readouts
-function drawHud(c,t,head,w,h){
-  c.save(); c.shadowBlur=8; c.lineWidth=3;
-  [[.165,.17],[.835,.17],[.165,.83],[.835,.83]].forEach(([fx,fy],i)=>{
-    const x=fx*w,y=fy*h,spin=t/1500*(i%2?-1:1);
-    for(const [r,len,col] of [[56,4.2,'#4fe3ff'],[42,2.4,'#ffb347'],[26,5,'#4fe3ff']]){
-      c.strokeStyle=c.shadowColor=col; c.beginPath(); c.arc(x,y,r,spin*r/30,spin*r/30+len); c.stroke();}
-  });
-  c.strokeStyle=c.fillStyle=c.shadowColor='#4fe3ff'; c.font='18px system-ui'; c.textAlign='center';
-  for(let a=Math.ceil((head-45)/15)*15;a<=head+45;a+=15){const x=w/2+(a-head)*5; c.fillRect(x,h*.155,2,12); c.fillText((a%360+360)%360,x,h*.155+36);}
-  c.fillText('\u25BC',w/2,h*.155-8);
-  // centre reticle
-  const cx=w/2, cy=h/2; c.lineWidth=2;
-  c.beginPath(); c.arc(cx,cy,46,t/900,t/900+4.2); c.stroke(); c.beginPath(); c.arc(cx,cy,64,-t/1200,-t/1200+2.2); c.stroke();
-  for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){c.beginPath(); c.moveTo(cx+dx*74,cy+dy*74); c.lineTo(cx+dx*92,cy+dy*92); c.stroke();}
-  c.font='20px system-ui'; c.fillText(rangeM?'RANGE '+rangeM.toFixed(1)+' m':'RANGE --',cx,cy+118);
-  // scan sweep
-  const sy=((t/12)%(h+200))-100, g=c.createLinearGradient(0,sy-60,0,sy); g.addColorStop(0,'rgba(79,227,255,0)'); g.addColorStop(1,'rgba(79,227,255,.18)');
-  c.shadowBlur=0; c.fillStyle=g; c.fillRect(0,sy-60,w,60); c.fillStyle='rgba(79,227,255,.5)'; c.fillRect(0,sy,w,2);
-  // readouts
-  c.textAlign='left'; c.font='bold 20px system-ui'; c.fillStyle='#4fe3ff';
-  c.fillText('QUESTSENSE  '+new Date().toTimeString().slice(0,8),w*.07,h*.07);
-  c.font='16px system-ui'; c.fillStyle=camFps>3?'#8dff9a':'#ff6b5e'; c.fillText('CAM '+(camFps>3?camFps+' FPS':'LOST')+'   DETECT '+detMs+' ms',w*.07,h*.07+24);
-  c.restore();
-}
-function drawList(c,x,y){
-  const n={}; items().forEach(o=>n[nameOf(o)]=(n[nameOf(o)]||0)+1);
-  const rows=Object.entries(n).slice(0,8), roomRows=Object.entries(roomCounts).slice(0,6);
-  c.save(); c.shadowColor='#000'; c.shadowBlur=6; c.textAlign='left'; // no background, shadow keeps text readable
-  let Y=y+30; c.fillStyle='#4fe3ff'; c.font='bold 22px system-ui'; c.fillText('IN FRONT OF YOU',x+12,Y); c.font='22px system-ui'; c.fillStyle='#d8f6ff';
-  (rows.length?rows:[['nothing yet',1]]).forEach(([k,q])=>{Y+=30; c.fillText(k+(q>1?' x'+q:''),x+12,Y);});
-  if(Date.now()-seenT<LIST_LIFE&&seenNames.length){Y+=36; c.fillStyle='#ffb347'; c.font='bold 20px system-ui'; c.fillText('AI SAW',x+12,Y); c.font='20px system-ui'; c.fillStyle='#ffe2b0';
-    seenNames.slice(0,8).forEach(k=>{Y+=26; c.fillText(k,x+12,Y);});}
-  if(roomRows.length){Y+=36; c.fillStyle='#8dff9a'; c.font='bold 20px system-ui'; c.fillText('ROOM',x+12,Y); c.font='20px system-ui'; c.fillStyle='#d8f6ff';
-    roomRows.forEach(([k,q])=>{Y+=26; c.fillText(k+(q>1?' x'+q:''),x+12,Y);});}
-  const extra=[ai,picked&&'Pointed: '+nameOf(picked),held&&'Holding: '+nameOf(held),near&&'CLOSE: '+near.name+' '+near.d.toFixed(1)+' m'].filter(Boolean);
-  c.font='22px system-ui'; extra.forEach(t=>{Y+=34; c.fillStyle=t[0]==='C'?'#ff6b5e':'#fff'; c.fillText(t,x+12,Y);});
-  c.restore();
-}
-function drawFlat(){
-  if(!v.videoWidth)return;
-  flat.height=flat.width*v.videoHeight/v.videoWidth;
-  const c=flat.getContext('2d'); c.drawImage(v,0,0,flat.width,flat.height);
-  drawBoxes(c,flat.width,flat.height,0); drawList(c,8,8);
-}
+// drawing
+function drawBoxes(c,w,h,t){const sx=w/v.videoWidth,sy=h/v.videoHeight;c.font='bold 24px system-ui';c.textAlign='left';
+  const so=scope;
+  for(const o of items()){const[bx,by,bw,bh]=o.bbox,X=bx*sx,Y=by*sy,W=bw*sx,H=bh*sy,nm=nameOf(o);
+    const col=o.deep?'#ffb347':o.class==='person'?'#8dff9a':nm!=='?'?'#4fe3ff':'#ffd24f',k=Math.min(W,H)*.25,lock=o===picked||o===held||(so&&so.id===o.id);
+    c.save();c.strokeStyle=c.fillStyle=col;c.shadowColor=col;c.shadowBlur=lock?18:8;c.lineWidth=lock?5:3;c.beginPath();
+    for(const[px,py,dx,dy]of[[X,Y,1,1],[X+W,Y,-1,1],[X,Y+H,1,-1],[X+W,Y+H,-1,-1]]){c.moveTo(px+dx*k,py);c.lineTo(px,py);c.lineTo(px,py+dy*k);}
+    const sub=(o.deep?'AI':names.has(o.id)&&o.score<SURE?'AI named':Math.round((o.score||0)*100)+'%')+(o.dist?'   '+o.dist.toFixed(1)+' m':'');
+    const tw=Math.max(150,c.measureText(nm).width+24),lx=Math.min(X+W+26,w-tw-190*w/1280),ly=Math.max(Y-34,40);
+    c.moveTo(X+W,Y);c.lineTo(lx,ly);c.lineTo(lx+tw,ly);c.stroke();c.shadowBlur=0;c.fillStyle='rgba(7,19,26,.6)';c.fillRect(lx,ly-34,tw,64);
+    c.fillStyle=col;c.fillText(nm.toUpperCase(),lx+8,ly-8);c.font='18px system-ui';c.fillText(sub,lx+8,ly+22);c.font='bold 24px system-ui';
+    if(lock&&t){c.shadowBlur=14;c.setLineDash([10,8]);c.lineDashOffset=-t/40;c.beginPath();c.arc(X+W/2,Y+H/2,Math.max(W,H)*.62,0,6.283);c.stroke();}c.restore();}
+  c.save();c.strokeStyle=c.fillStyle='#8dff9a';c.lineWidth=3;
+  for(const f of faces){const[a,b]=f.topLeft,[d,e]=f.bottomRight;c.strokeRect(a*sx,b*sy,(d-a)*sx,(e-b)*sy);c.fillText('FACE',a*sx,b*sy-6);}
+  if(work){c.strokeStyle='#ffb347';c.setLineDash([14,10]);c.strokeRect(ZN[0]*w,ZN[1]*h,ZN[2]*w,ZN[3]*h);c.fillStyle='#ffb347';c.fillText('WORK AREA',ZN[0]*w+8,ZN[1]*h+28);}c.restore();}
+function drawScope(c,w,h,t){const s=scopeObj();if(!s)return;const[bx,by,bw,bh]=s.bbox,sd=Math.min(Math.max(70,Math.max(bw,bh)*1.5),v.videoWidth,v.videoHeight),
+    sx=Math.max(0,Math.min(bx+bw/2-sd/2,v.videoWidth-sd)),sy=Math.max(0,Math.min(by+bh/2-sd/2,v.videoHeight-sd)),r=Math.min(w,h)*.27,X=w*.45,Y=h*.5;
+  c.save();c.beginPath();c.arc(X,Y,r,0,6.283);c.clip();c.drawImage(v,sx,sy,sd,sd,X-r,Y-r,2*r,2*r);c.restore();
+  c.save();c.strokeStyle=c.fillStyle=c.shadowColor='#4fe3ff';c.shadowBlur=12;c.lineWidth=4;c.beginPath();c.arc(X,Y,r,0,6.283);c.stroke();
+  c.lineWidth=3;c.setLineDash([16,10]);c.lineDashOffset=-t/30;c.beginPath();c.arc(X,Y,r+14,0,6.283);c.stroke();c.setLineDash([]);c.lineWidth=2;
+  c.beginPath();c.moveTo(X-r*.5,Y);c.lineTo(X+r*.5,Y);c.moveTo(X,Y-r*.5);c.lineTo(X,Y+r*.5);c.stroke();
+  c.font='bold 22px system-ui';c.textAlign='center';c.fillText('SCOPE  '+(s.label||'').toUpperCase()+'  x'+(2*r/(sd*w/v.videoWidth)).toFixed(1),X,Y+r+44);c.restore();}
+function drawBtns(c,w){const k=w/1280;c.save();c.textAlign='left';c.font='bold '+Math.max(11,22*k)+'px system-ui';
+  for(const r of rects(w)){const act=(r.n==='WORK'&&work)||(r.n==='ZOOM'&&scope)||(r.n==='VOICE'&&on('speak')),hv=r.n===hover;
+    c.strokeStyle=c.fillStyle=hv?'#fff':act?'#8dff9a':'#4fe3ff';c.shadowColor=c.strokeStyle;c.shadowBlur=hv?18:8;c.lineWidth=3*Math.max(.6,k);
+    c.beginPath();c.roundRect(r.x,r.y,r.w,r.h,14*k);c.fillStyle='rgba(7,19,26,.65)';c.fill();c.stroke();
+    c.beginPath();c.arc(r.x+r.h/2,r.y+r.h/2,r.h*.27,0,6.283);c.stroke();c.fillStyle=c.strokeStyle;c.shadowBlur=0;c.fillText(r.n,r.x+r.h*.9,r.y+r.h*.64);}c.restore();}
+function inPoly(p,q){let i=false;for(let a=0,b=q.length-1;a<q.length;b=a++){const[xa,ya]=q[a],[xb,yb]=q[b];if((ya>p[1])!==(yb>p[1])&&p[0]<(xb-xa)*(p[1]-ya)/(yb-ya)+xa)i=!i;}return i;}
+const where=()=>me?spaces.find(s=>inPoly([me.mx,me.my],s.pts)):null;
+function drawMap(c,x,y,R,t){const S=45;c.save();c.shadowBlur=8;c.beginPath();c.arc(x,y,R,0,6.283);c.fillStyle='rgba(7,19,26,.6)';c.fill();c.strokeStyle='#4fe3ff';c.lineWidth=3;c.stroke();c.clip();
+  if(me){const P=(a,b)=>[x+(a-me.mx)*S,y-(b-me.my)*S];c.lineWidth=2;c.strokeStyle='rgba(79,227,255,.25)';
+    for(let i=-6;i<=6;i++){const[u]=P(Math.round(me.mx)+i,0),[,q]=P(0,Math.round(me.my)+i);c.beginPath();c.moveTo(u,y-R);c.lineTo(u,y+R);c.moveTo(x-R,q);c.lineTo(x+R,q);c.stroke();}
+    const poly=(pts,col,fill,close)=>{if(!pts.length)return;c.beginPath();pts.forEach((p,i)=>{const[a,b]=P(p[0],p[1]);i?c.lineTo(a,b):c.moveTo(a,b);});if(close)c.closePath();c.strokeStyle=col;c.lineWidth=3;if(fill){c.fillStyle=fill;c.fill();}c.stroke();};
+    spaces.forEach((s,i)=>poly(s.pts,i===active?'#8dff9a':'#2a8cff',i===active?'rgba(141,255,154,.18)':'rgba(42,140,255,.1)',true));
+    poly(draft,'#ffb347',null,false);poly(trail,'rgba(255,255,255,.4)',null,false);
+    c.fillStyle=c.strokeStyle='#fff';c.beginPath();c.moveTo(x+Math.sin(me.h)*16,y-Math.cos(me.h)*16);c.lineTo(x+Math.sin(me.h+2.6)*10,y-Math.cos(me.h+2.6)*10);c.lineTo(x+Math.sin(me.h-2.6)*10,y-Math.cos(me.h-2.6)*10);c.fill();}
+  else{c.fillStyle='#7fb8c8';c.font='18px system-ui';c.textAlign='center';c.fillText('MAP: headset view',x,y);}
+  c.strokeStyle='#4fe3ff';c.lineWidth=2;c.beginPath();c.arc(x,y,R*.99,t/700,t/700+1.2);c.stroke();c.restore();
+  const s=where();c.fillStyle='#4fe3ff';c.font='bold 18px system-ui';c.textAlign='center';c.fillText(s?'IN: '+s.name.toUpperCase():spaces.length?'OUTSIDE':'NO SPACES',x,y+R+24);}
+function drawFrame(c,w,h,t){c.save();c.strokeStyle=c.fillStyle=c.shadowColor='#2a8cff';c.lineWidth=3;c.shadowBlur=8;
+  for(const[x,y,dx,dy]of[[.05,.05,1,1],[.95,.05,-1,1],[.05,.95,1,-1],[.95,.95,-1,-1]]){const X=x*w,Y=y*h;c.beginPath();c.moveTo(X,Y+dy*h*.16);c.lineTo(X,Y);c.lineTo(X+dx*w*.14,Y);c.lineTo(X+dx*w*.17,Y+dy*h*.03);c.lineTo(X+dx*w*.24,Y+dy*h*.03);c.stroke();
+    c.beginPath();c.arc(X+dx*w*.24,Y+dy*h*.03,6,0,6.283);c.fill();}
+  const X=w*.12,Y=h*.2;for(const[r,len,col,sp]of[[50,4.2,'#4fe3ff',1],[38,2.4,'#ffb347',-1.3],[24,5,'#4fe3ff',1.7]]){c.strokeStyle=c.shadowColor=col;c.beginPath();c.arc(X,Y,r,t/1500*sp,t/1500*sp+len);c.stroke();}
+  c.restore();}
+function drawHud(c,t,head,w,h){drawFrame(c,w,h,t);c.save();c.strokeStyle=c.fillStyle=c.shadowColor='#4fe3ff';c.shadowBlur=8;c.font='18px system-ui';c.textAlign='center';
+  for(let a=Math.ceil((head-45)/15)*15;a<=head+45;a+=15){const x=w/2+(a-head)*5;c.fillRect(x,h*.1,2,12);c.fillText((a%360+360)%360,x,h*.1+34);}c.fillText('\u25BC',w/2,h*.1-8);
+  const cx=w/2,cy=h/2;c.lineWidth=2;c.beginPath();c.arc(cx,cy,46,t/900,t/900+4.2);c.stroke();c.beginPath();c.arc(cx,cy,64,-t/1200,-t/1200+2.2);c.stroke();
+  c.font='20px system-ui';c.fillText(rangeM?'RANGE '+rangeM.toFixed(1)+' m':'RANGE --',cx,cy+118);
+  c.textAlign='left';c.font='bold 20px system-ui';c.fillText('QUESTSENSE  '+new Date().toTimeString().slice(0,8),w*.07,h*.085);
+  c.font='16px system-ui';c.fillStyle=camFps>3?'#8dff9a':'#ff6b5e';c.fillText('CAM '+(camFps>3?camFps+' FPS':'LOST')+'  DETECT '+detMs+' ms',w*.07,h*.085+24);c.restore();}
+function drawList(c,x,y){const n={};items().forEach(o=>n[nameOf(o)]=(n[nameOf(o)]||0)+1);const rows=Object.entries(n).slice(0,8),rr=on('room')?Object.entries(roomCounts).slice(0,5):[];
+  c.save();c.shadowColor='#000';c.shadowBlur=6;c.textAlign='left';let Y=y+30;c.fillStyle='#4fe3ff';c.font='bold 22px system-ui';c.fillText(work?'ON WORK AREA':'IN FRONT OF YOU',x+12,Y);c.font='22px system-ui';c.fillStyle='#d8f6ff';
+  (rows.length?rows:[['nothing yet',1]]).forEach(([k,q])=>{Y+=30;c.fillText(k+(q>1?' x'+q:''),x+12,Y);});
+  if(rr.length){Y+=34;c.fillStyle='#8dff9a';c.font='bold 20px system-ui';c.fillText('ROOM',x+12,Y);c.font='20px system-ui';c.fillStyle='#d8f6ff';rr.forEach(([k,q])=>{Y+=26;c.fillText(k+(q>1?' x'+q:''),x+12,Y);});}
+  [ai,picked&&'Pointed: '+nameOf(picked),held&&'Holding: '+nameOf(held),near&&'CLOSE: '+near.name+' '+near.d.toFixed(1)+' m'].filter(Boolean).forEach(t=>{Y+=34;c.fillStyle=t[0]==='C'?'#ff6b5e':'#fff';c.fillText(t,x+12,Y);});c.restore();}
+function drawFlat(){if(!v.videoWidth)return;flat.height=flat.width*v.videoHeight/v.videoWidth;const c=flat.getContext('2d'),w=flat.width,h=flat.height;
+  c.drawImage(v,0,0,w,h);drawBoxes(c,w,h,0);drawScope(c,w,h,0);drawBtns(c,w);drawList(c,8,8);}
 
-// ---------- headset view
-$('xr').onclick=async()=>{
-  const renderer=new THREE.WebGLRenderer({alpha:true,antialias:true});
-  renderer.xr.enabled=true; renderer.xr.setReferenceSpaceType('local'); renderer.setClearAlpha(0);
-  let session;
-  try{ session=await navigator.xr.requestSession('immersive-ar',{
-    optionalFeatures:['hit-test','hand-tracking','plane-detection','mesh-detection','depth-sensing','anchors'],
-    depthSensing:{usagePreference:['cpu-optimized','gpu-optimized'],dataFormatPreference:['luminance-alpha','float32']}});
-  }catch(e){ msg.textContent='Headset view failed: '+e.message; return; }
-  await renderer.xr.setSession(session);
-  depthMode=session.depthUsage==='cpu-optimized'?'cpu (centre range only)':session.depthUsage?('gpu (not used): '+session.depthUsage):'not granted';
-  let depthOK=session.depthUsage==='cpu-optimized';
-  const scene=new THREE.Scene(), camera=new THREE.PerspectiveCamera();
-  const hw=1280, hh=Math.round(1280*v.videoHeight/v.videoWidth), hud=document.createElement('canvas'); hud.width=hw; hud.height=hh;
-  const c=hud.getContext('2d'), tex=new THREE.CanvasTexture(hud); tex.colorSpace=THREE.SRGBColorSpace;
-  // 1.5 m ahead. Size assumes a camera view about 73 degrees wide: tune with the sticks (saved).
-  const D=1.5, W=2*D*Math.tan(73*Math.PI/360);
-  const panel=new THREE.Mesh(new THREE.PlaneGeometry(W,W*hh/hw),new THREE.MeshBasicMaterial({map:tex,transparent:true,depthTest:false}));
-  const head=new THREE.Group(); panel.position.z=-D; head.add(panel); scene.add(head);
-  let cal={scale:1,lift:0,shift:0}; try{cal={...cal,...JSON.parse(localStorage.getItem('qscal')||'{}')};}catch(e){}
-  let drawn=0, saved=0; const ray=new THREE.Raycaster(), V=()=>new THREE.Vector3();
-  const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(),new THREE.Vector3(0,0,-2)]),new THREE.LineBasicMaterial({color:0x4fe3ff}));
-  line.matrixAutoUpdate=false; line.visible=false; scene.add(line);
-  const pixel=(o,d)=>{ray.set(o,d); const h=ray.intersectObject(panel)[0]; return h?[h.uv.x*v.videoWidth,(1-h.uv.y)*v.videoHeight]:null;};
-  const onPanel=(o,d)=>{const p=pixel(o,d); return p?at(...p):null;};
-  session.addEventListener('select',()=>{if(aim)ask(...aim);});     // trigger or pinch: name what you aim at
-  session.addEventListener('squeeze',()=>deepScan());               // grip: name everything
-  // bump: rays ahead, lower, left and right
-  const hits=[];
-  if(session.requestHitTestSource){
-    const space=await session.requestReferenceSpace('viewer');
-    for(const [x,y] of [[0,0],[0,-.6],[-.35,-.2],[.35,-.2]])
-      try{hits.push(await session.requestHitTestSource({space,offsetRay:new XRRay({x:0,y:0,z:0},{x,y,z:-1})}));}catch(e){}
-  }
-  // room: planes and furniture boxes from Quest Space Setup, drawn as holograms
-  const roomG=new THREE.Group(); scene.add(roomG); const roomObj=new Map(), sprites=new Map(), startT=performance.now();
-  const spriteFor=txt=>{ if(!sprites.has(txt)){const cv=document.createElement('canvas'); cv.width=256; cv.height=64; const k=cv.getContext('2d');
-      k.fillStyle='rgba(7,19,26,.75)'; k.fillRect(0,0,256,64); k.strokeStyle='#8dff9a'; k.lineWidth=3; k.strokeRect(2,2,252,60);
-      k.fillStyle='#8dff9a'; k.font='bold 30px system-ui'; k.textAlign='center'; k.textBaseline='middle'; k.fillText(txt.toUpperCase(),128,34);
-      const t=new THREE.CanvasTexture(cv); t.colorSpace=THREE.SRGBColorSpace; sprites.set(txt,t);}
-    const s=new THREE.Sprite(new THREE.SpriteMaterial({map:sprites.get(txt),depthTest:false,transparent:true})); s.scale.set(.3,.075,1); return s;};
-  function syncRoom(frame,ref,eye){
-    const seen=new Set(), counts={}; let np=0, nm=0;
-    for(const m of (frame.detectedMeshes||[])){
-      const lab=m.semanticLabel||''; if(!lab||/global/i.test(lab))continue; nm++; seen.add(m); counts[lab]=(counts[lab]||0)+1;
-      const pose=frame.getPose(m.meshSpace,ref); if(!pose)continue;
-      let e=roomObj.get(m);
-      if(!e||e.t!==m.lastChangedTime){
-        if(e){roomG.remove(e.g,e.s); e.g.geometry.dispose();}
-        const b=new THREE.Box3(), a=m.vertices; for(let i=0;i<a.length;i+=3)b.expandByPoint(new THREE.Vector3(a[i],a[i+1],a[i+2]));
-        const sz=b.getSize(V()), ct=b.getCenter(V()), geo=new THREE.EdgesGeometry(new THREE.BoxGeometry(sz.x,sz.y,sz.z)); geo.translate(ct.x,ct.y,ct.z);
-        const g=new THREE.LineSegments(geo,new THREE.LineBasicMaterial({color:0x4fe3ff})); g.matrixAutoUpdate=false; const s=spriteFor(lab); roomG.add(g,s); e={g,s,t:m.lastChangedTime,box:b}; roomObj.set(m,e);
-      }
-      const M=new THREE.Matrix4().fromArray(pose.transform.matrix); e.g.matrix.copy(M);
-      e.s.position.copy(e.box.getCenter(V()).applyMatrix4(M)); e.s.position.y+=.3;
-    }
-    for(const p of (frame.detectedPlanes||[])){
-      const lab=p.semanticLabel||'surface'; np++; seen.add(p); if(!/wall|floor|ceiling/i.test(lab)) counts[lab]=(counts[lab]||0)+1;
-      const pose=frame.getPose(p.planeSpace,ref); if(!pose)continue;
-      let e=roomObj.get(p);
-      if(!e||e.t!==p.lastChangedTime){
-        if(e){roomG.remove(e.g); e.g.geometry.dispose();}
-        const pts=p.polygon.map(q=>new THREE.Vector3(q.x,q.y,q.z)), g=new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts),
-          new THREE.LineBasicMaterial({color:/floor|ceiling|wall/i.test(lab)?0x1d5566:0x4fe3ff,transparent:true,opacity:.7}));
-        g.matrixAutoUpdate=false; roomG.add(g); e={g,t:p.lastChangedTime}; roomObj.set(p,e);
-      }
-      e.g.matrix.fromArray(pose.transform.matrix);
-    }
-    for(const [k,e] of [...roomObj]) if(!seen.has(k)){roomG.remove(e.g); if(e.s)roomG.remove(e.s); e.g.geometry.dispose(); roomObj.delete(k);}
-    roomCounts=counts; roomG.visible=on('room');
-    roomInfo=(np||nm)?(np+' planes, '+nm+' furniture meshes'):((performance.now()-startT>4000)?'none: run Space Setup in the Quest settings':'waiting...');
-  }
-  const prevBtn=new Map();
+// headset view
+$('xr').onclick=async()=>{const renderer=new THREE.WebGLRenderer({alpha:true,antialias:true});renderer.xr.enabled=true;renderer.xr.setReferenceSpaceType('local');renderer.setClearAlpha(0);let session;
+  try{session=await navigator.xr.requestSession('immersive-ar',{optionalFeatures:['hit-test','hand-tracking','plane-detection','mesh-detection','depth-sensing'],
+    depthSensing:{usagePreference:['cpu-optimized','gpu-optimized'],dataFormatPreference:['luminance-alpha','float32']}});}catch(e){msg.textContent='Headset view failed: '+e.message;return;}
+  await renderer.xr.setSession(session);depthMode=session.depthUsage==='cpu-optimized'?'cpu (centre range only)':session.depthUsage?('gpu (not used)'):'not granted';let depthOK=session.depthUsage==='cpu-optimized';
+  const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(),hw=1280,hh=Math.round(1280*v.videoHeight/v.videoWidth),hud=document.createElement('canvas');hud.width=hw;hud.height=hh;
+  const c=hud.getContext('2d'),tex=new THREE.CanvasTexture(hud);tex.colorSpace=THREE.SRGBColorSpace;
+  const D=1.5,W=2*D*Math.tan(73*Math.PI/360),panel=new THREE.Mesh(new THREE.PlaneGeometry(W,W*hh/hw),new THREE.MeshBasicMaterial({map:tex,transparent:true,depthTest:false}));
+  const head=new THREE.Group();panel.position.z=-D;head.add(panel);scene.add(head);
+  let cal={scale:1,lift:0,shift:0};try{cal={...cal,...JSON.parse(localStorage.getItem('qscal')||'{}')};}catch(e){}
+  let drawn=0,saved=0,dw={b:null,t:0},inSp=null;const ray=new THREE.Raycaster(),V=()=>new THREE.Vector3();
+  const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(),new THREE.Vector3(0,0,-2)]),new THREE.LineBasicMaterial({color:0x4fe3ff}));line.matrixAutoUpdate=false;line.visible=false;scene.add(line);
+  const pixel=(o,d)=>{ray.set(o,d);const h=ray.intersectObject(panel)[0];return h?[h.uv.x*v.videoWidth,(1-h.uv.y)*v.videoHeight]:null;};
+  const onPanel=(o,d)=>{const p=pixel(o,d);return p?at(...p):null;};
+  session.addEventListener('select',()=>{if(aim)act(aim[0],aim[1],hw);});session.addEventListener('squeeze',()=>deepScan());
+  const hits=[];if(session.requestHitTestSource){const space=await session.requestReferenceSpace('viewer');
+    for(const[x,y]of[[0,0],[0,-.6],[-.35,-.2],[.35,-.2]])try{hits.push(await session.requestHitTestSource({space,offsetRay:new XRRay({x:0,y:0,z:0},{x,y,z:-1})}));}catch(e){}}
+  const startT=performance.now();
   renderer.setAnimationLoop((t,frame)=>{
+    for(const s of session.inputSources){const a=s.gamepad&&s.gamepad.axes;
+      if(s.handedness==='right'&&a){if(Math.abs(a[2])>.5)cal.scale+=a[2]*.005;if(Math.abs(a[3])>.5)cal.lift-=a[3]*.004;}if(s.handedness==='left'&&a&&Math.abs(a[2])>.5)cal.shift+=a[2]*.004;}
+    cal.scale=Math.min(2,Math.max(.4,cal.scale));if(t-saved>2000){saved=t;try{localStorage.setItem('qscal',JSON.stringify(cal));}catch(e){}}
+    const ref=renderer.xr.getReferenceSpace(),vp=frame&&ref&&frame.getViewerPose(ref);
+    if(vp){head.position.copy(vp.transform.position);head.quaternion.copy(vp.transform.orientation);
+      const f=V().set(0,0,-1).applyQuaternion(head.quaternion),Y=Math.atan2(f.x,-f.z),p=vp.transform.position;
+      if(resetOrg||!org){org={x:p.x,z:p.z,y:Y};resetOrg=false;}const dx=p.x-org.x,dz=p.z-org.z;
+      me={mx:dx*Math.cos(org.y)+dz*Math.sin(org.y),my:dx*Math.sin(org.y)-dz*Math.cos(org.y),h:Y-org.y};
+      const l=trail[trail.length-1];if(!l||Math.hypot(l[0]-me.mx,l[1]-me.my)>.25){trail.push([me.mx,me.my]);if(trail.length>80)trail.shift();}
+      const sp=where();if((sp&&sp.name)!==(inSp&&inSp.name)){inSp=sp;if(sp){active=spaces.indexOf(sp);say('Entering '+sp.name);}}}
+    panel.scale.setScalar(cal.scale);panel.position.set(cal.shift,cal.lift,-D);scene.updateMatrixWorld(true);
+    const eye=head.position;rangeM=null;
+    if(depthOK&&vp&&frame.getDepthInformation){try{const di=frame.getDepthInformation(vp.views[0]),m=di&&di.getDepthInMeters(.5,.5);if(m>0&&m<20)rangeM=m;}catch(e){depthOK=false;depthMode='failed';}}
+    if(frame&&ref){try{const cn={};let n=0;for(const m of frame.detectedMeshes||[]){const l=m.semanticLabel;n++;if(l&&!/global/i.test(l))cn[l]=(cn[l]||0)+1;}
+      for(const p of frame.detectedPlanes||[]){n++;const l=p.semanticLabel||'';if(l&&!/wall|floor|ceiling/i.test(l))cn[l]=(cn[l]||0)+1;}
+      roomCounts=cn;roomInfo=n?n+' room shapes':(performance.now()-startT>4000?'none: run Space Setup in Quest settings':'waiting...');}catch(e){roomInfo='error';}}
+    let pointer=null,tip=null,pinch=null;line.visible=false;held=null;
     for(const s of session.inputSources){
-      const a=s.gamepad&&s.gamepad.axes, b=s.gamepad&&s.gamepad.buttons;
-      if(s.handedness==='right'&&a){ if(Math.abs(a[2])>.5) cal.scale+=a[2]*.005; if(Math.abs(a[3])>.5) cal.lift-=a[3]*.004; }
-      if(s.handedness==='left'&&a&&Math.abs(a[2])>.5) cal.shift+=a[2]*.004;
-      if(s.handedness==='right'&&b){ [4,5].forEach(i=>{const dn=b[i]&&b[i].pressed, was=prevBtn.get(i); prevBtn.set(i,dn);
-        if(dn&&!was){ if(i===4){$('o_auto').checked=!$('o_auto').checked; ai='Auto AI scan '+($('o_auto').checked?'on':'off');} else {cal={scale:1,lift:0,shift:0}; ai='Alignment reset';} }}); }
-    }
-    cal.scale=Math.min(2,Math.max(.4,cal.scale));
-    if(t-saved>2000){saved=t; try{localStorage.setItem('qscal',JSON.stringify(cal));}catch(e){}}
-    // take the head pose straight from this frame so the HUD stays in front
-    const ref=renderer.xr.getReferenceSpace(), vp=frame&&ref&&frame.getViewerPose(ref);
-    if(vp){head.position.copy(vp.transform.position); head.quaternion.copy(vp.transform.orientation);}
-    panel.scale.setScalar(cal.scale); panel.position.set(cal.shift,cal.lift,-D);
-    scene.updateMatrixWorld(true);
-    const eye=head.position; rangeM=null;
-    if(depthOK&&vp&&frame.getDepthInformation){ try{const di=frame.getDepthInformation(vp.views[0]); const m=di&&di.getDepthInMeters(.5,.5); if(m>0&&m<20)rangeM=m;}catch(e){depthOK=false; depthMode='failed: '+e.message.slice(0,40);} }
-    if(frame&&ref){ try{syncRoom(frame,ref,eye);}catch(e){roomInfo='error: '+e.message.slice(0,40);} }
-    let pointer=null, hand=null; line.visible=false; held=null;
-    for(const s of session.inputSources){
-      if(s.hand){
-        const a=s.hand.get('thumb-tip'), b=s.hand.get('index-finger-tip');
-        const p=a&&frame.getJointPose(a,ref), q=b&&frame.getJointPose(b,ref);
-        if(p&&q){const A=V().copy(p.transform.position), B=V().copy(q.transform.position); if(A.distanceTo(B)<.09) hand=A.add(B).multiplyScalar(.5);}
-      } else if(s.handedness==='right'){
-        const p=frame.getPose(s.targetRaySpace,ref); if(p) pointer=new THREE.Matrix4().fromArray(p.transform.matrix);
-      }
-    }
-    if(on('hand')&&hand){const o=onPanel(eye,hand.clone().sub(eye).normalize()); if(o&&o.class!=='person'){held=o; say(nameOf(o));}}
-    picked=null; aim=null;
-    if(on('point')){
-      const m=pointer||head.matrixWorld;     // controller if present, else head pointing
-      if(pointer){line.matrix.copy(pointer); line.matrixWorldNeedsUpdate=true; line.visible=true;}
-      aim=pixel(V().setFromMatrixPosition(m),new THREE.Vector3(0,0,-1).transformDirection(m));
-      picked=aim?at(...aim):null; if(picked)say(nameOf(picked));
-    }
-    near=null;
-    if(frame) for(const h of hits){
-      const r=frame.getHitTestResults(h)[0], p=r&&r.getPose(ref); if(!p)continue;
-      const P=V().copy(p.transform.position), d=P.distanceTo(eye);
-      if(p.transform.matrix[5]>.8&&P.y-eye.y<-.9)continue;      // floor
-      const o=onPanel(eye,P.clone().sub(eye).normalize()); if(o)o.dist=d;
-      if(on('bump')&&d<1&&(!near||d<near.d)) near={d,name:o?nameOf(o):'?'};
-    }
+      if(s.hand){const A=s.hand.get('thumb-tip'),B=s.hand.get('index-finger-tip'),p=A&&frame.getJointPose(A,ref),q=B&&frame.getJointPose(B,ref);
+        if(q)tip=V().copy(q.transform.position);if(p&&q){const a=V().copy(p.transform.position),b=V().copy(q.transform.position);if(a.distanceTo(b)<.09)pinch=a.add(b).multiplyScalar(.5);}}
+      const pp=s.targetRaySpace&&frame.getPose(s.targetRaySpace,ref);if(pp&&(!pointer||s.handedness==='right'))pointer=new THREE.Matrix4().fromArray(pp.transform.matrix);}
+    if(on('hand')&&pinch){const o=onPanel(eye,pinch.clone().sub(eye).normalize());if(o&&o.class!=='person'){held=o;say(nameOf(o));}}
+    // touch a ring button: fingertip held over it for 0.7 s
+    let hb=null;if(tip){const p=pixel(eye,tip.clone().sub(eye).normalize());hb=p&&btnAt(p[0],p[1],hw);}
+    if(hb!==dw.b)dw={b:hb,t};else if(hb&&t-dw.t>700){press(hb);dw.t=t+1200;}
+    picked=null;aim=null;
+    if(on('point')){const m=pointer||head.matrixWorld;if(pointer){line.matrix.copy(pointer);line.matrixWorldNeedsUpdate=true;line.visible=true;}
+      aim=pixel(V().setFromMatrixPosition(m),new THREE.Vector3(0,0,-1).transformDirection(m));picked=aim?at(...aim):null;if(picked)say(nameOf(picked));}
+    hover=hb||(aim&&btnAt(aim[0],aim[1],hw))||null;
+    near=null;if(frame)for(const h of hits){const r=frame.getHitTestResults(h)[0],p=r&&r.getPose(ref);if(!p)continue;const P=V().copy(p.transform.position),d=P.distanceTo(eye);
+      if(p.transform.matrix[5]>.8&&P.y-eye.y<-.9)continue;const o=onPanel(eye,P.clone().sub(eye).normalize());if(o)o.dist=d;if(on('bump')&&d<1&&(!near||d<near.d))near={d,name:o?nameOf(o):'?'};}
     if(near)say('Careful, '+(near.name==='?'?'obstacle':near.name));
-    if(t-drawn>60){ drawn=t;   // redraw about 16 times a second
-      const f=new THREE.Vector3(0,0,-1).applyQuaternion(head.quaternion);
-      c.clearRect(0,0,hw,hh); drawHud(c,t,Math.atan2(f.x,-f.z)*180/Math.PI,hw,hh);
-      if(v.videoWidth) drawBoxes(c,hw,hh,t);
-      drawList(c,hw*.2,hh*.3); tex.needsUpdate=true;
-    }
-    if(v.paused) v.play().catch(()=>{});
-    renderer.render(scene,camera);
-  });
-  session.addEventListener('end',()=>{renderer.setAnimationLoop(null); renderer.dispose(); depthMode='not tested'; roomInfo='not tested'; roomCounts={};});
-};
+    if(t-drawn>60){drawn=t;const f=V().set(0,0,-1).applyQuaternion(head.quaternion);c.clearRect(0,0,hw,hh);drawHud(c,t,Math.atan2(f.x,-f.z)*180/Math.PI,hw,hh);
+      if(v.videoWidth){drawBoxes(c,hw,hh,t);drawScope(c,hw,hh,t);}drawMap(c,hw*.13,hh*.72,110,t);drawBtns(c,hw);drawList(c,hw*.28,hh*.3);tex.needsUpdate=true;}
+    if(v.paused)v.play().catch(()=>{});renderer.render(scene,camera);});
+  session.addEventListener('end',()=>{renderer.setAnimationLoop(null);renderer.dispose();depthMode='not tested';roomInfo='not tested';roomCounts={};me=null;resetOrg=true;});};
 </script></body></html>
